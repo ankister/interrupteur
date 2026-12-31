@@ -24,6 +24,23 @@ fn champs(ligne: &str) -> Vec<String> {
     v
 }
 
+/// Valeur d'une ligne « CLÉ:valeur » de `nmcli device show`. Ici nmcli écrit
+/// « 10:7c:61:… » sans protéger les « : » : seul le premier sépare.
+fn valeur(details: &str, cle: &str) -> Option<String> {
+    let (_, v) = details.lines().find(|l| l.starts_with(cle))?.split_once(':')?;
+    Some(v.replace("\\:", ":"))
+}
+
+/// Six octets non nuls, en minuscules.
+fn mac_valide(m: &str) -> Option<String> {
+    let m = m.trim().to_lowercase();
+    let octets: Vec<&str> = m.split(':').collect();
+    let bons = octets.len() == 6
+        && octets.iter().all(|o| o.len() == 2 && o.bytes().all(|c| c.is_ascii_hexdigit()))
+        && octets.iter().any(|o| *o != "00");
+    bons.then_some(m)
+}
+
 /// (capable, actif) d'après `ethtool`.
 fn lire_ethtool(texte: &str) -> (bool, bool) {
     let valeur = |cle: &str| {
@@ -81,12 +98,15 @@ pub async fn cartes() -> Vec<Carte> {
         )
         .await
         .unwrap_or_default();
-        let lire = |cle: &str| {
-            details.lines().find(|l| l.starts_with(cle)).and_then(|l| champs(l).into_iter().nth(1))
-        };
+        let lire = |cle: &str| valeur(&details, cle);
         // L'adresse utilisée en ce moment : en Wi-Fi, c'est elle que la box connaît
         // et que la carte surveille en veille, même si elle est aléatoire.
-        let mac = lire("GENERAL.HWADDR").unwrap_or_default().to_lowercase();
+        let mac = tokio::fs::read_to_string(format!("/sys/class/net/{nom}/address"))
+            .await
+            .ok()
+            .and_then(|m| mac_valide(&m))
+            .or_else(|| mac_valide(&lire("GENERAL.HWADDR")?))
+            .unwrap_or_default();
         let ip = lire("IP4.ADDRESS").and_then(|a| a.split('/').next().map(String::from));
         let (capable, actif) = reveil(&nom, liaison).await;
         v.push(Carte { nom, liaison, mac, ip, capable, actif });
@@ -212,6 +232,21 @@ mod tests {
         assert!(lire_wowlan(oui));
         assert!(!lire_wowlan(non));
         assert!(!lire_wowlan("Wiphy phy0\n"));
+    }
+
+    #[test]
+    fn adresse_mac() {
+        // Sorties réelles, avec ou sans protection des « : ».
+        for t in ["GENERAL.HWADDR:10:7C:61:00:00:01", r"GENERAL.HWADDR:10\:7C\:61\:00\:00\:01"] {
+            let v = valeur(t, "GENERAL.HWADDR").unwrap();
+            assert_eq!(mac_valide(&v).as_deref(), Some("10:7c:61:00:00:01"));
+        }
+        assert_eq!(
+            valeur("IP4.ADDRESS[1]:192.168.1.42/24", "IP4.ADDRESS").as_deref(),
+            Some("192.168.1.42/24")
+        );
+        assert_eq!(mac_valide("10"), None);
+        assert_eq!(mac_valide("00:00:00:00:00:00"), None);
     }
 
     #[test]

@@ -29,6 +29,8 @@ struct Memoire {
     maison: String,
     /// Dernière IP donnée à Home Assistant pour vérifier que le PC répond.
     ip: String,
+    /// Adresse MAC du bouton de réveil créé dans Home Assistant.
+    mac: String,
     demarrage: String,
     historique: Vec<Evenement>,
     test: Option<Test>,
@@ -174,7 +176,7 @@ impl Noyau {
     async fn synchroniser(&self, tout_refaire: bool) -> Result<(), String> {
         let _seul = self.chantier.lock().await;
         self.relire_cartes().await;
-        let (acces, r, carte, mut elements, pc, ancienne_ip) = {
+        let (acces, r, carte, mut elements, pc, ancienne_ip, ancienne_mac) = {
             let i = self.etat.lock().await;
             (
                 i.acces.clone(),
@@ -183,6 +185,7 @@ impl Noyau {
                 i.memoire.elements.clone(),
                 i.memoire.pc.clone(),
                 i.memoire.ip.clone(),
+                i.memoire.mac.clone(),
             )
         };
         let Some(acces) = acces else { return Ok(()) };
@@ -190,6 +193,9 @@ impl Noyau {
         let ip = carte.ip.clone().ok_or_else(|| {
             format!("La carte {} n'est pas connectée au réseau.", carte.nom)
         })?;
+        if carte.mac.is_empty() {
+            return Err(format!("L'adresse MAC de la carte {} est introuvable.", carte.nom));
+        }
         let voulus = elements_voulus(&r, carte.capable);
         let mut a = Atelier::ouvrir(&acces).await.map_err(|e| e.to_string())?;
         let m = Machine { id: &pc, mac: &carte.mac, ip: &ip };
@@ -201,6 +207,14 @@ impl Noyau {
             } else if ancienne_ip != ip {
                 if let Some(e) = elements.iter().find(|e| e.role == Role::Presence && e.a_nous) {
                     a.changer_ip(e, &ip).await?;
+                }
+            }
+            // L'adresse MAC d'un réveil ne se modifie pas : il faut le refaire,
+            // et l'interrupteur qui s'appuie dessus suit.
+            if ancienne_mac != carte.mac {
+                if let Some(i) = elements.iter().position(|e| e.role == Role::Reveil) {
+                    a.supprimer(&elements[i]).await?;
+                    elements.remove(i);
                 }
             }
             a.synchroniser(&mut elements, &voulus, &r, &m).await
@@ -216,12 +230,23 @@ impl Noyau {
             i.memoire.elements = elements;
             if r1.is_ok() {
                 i.memoire.ip = ip;
+                i.memoire.mac = carte.mac.clone();
             }
             i.erreur = r1.as_ref().err().map(|e| e.to_string());
             self.sauver_memoire(&i);
         }
         self.signaler().await;
         r1.map_err(|e| e.to_string())
+    }
+
+    /// Le réveil créé dans Home Assistant vise-t-il une autre adresse MAC ?
+    /// C'est le cas après un changement de carte, ou avec la version 1.0.0 qui
+    /// la lisait mal.
+    async fn mac_a_refaire(&self) -> bool {
+        let i = self.etat.lock().await;
+        i.memoire.elements.iter().any(|e| e.role == Role::Reveil)
+            && carte_choisie(&i.reglages, &i.cartes)
+                .is_some_and(|c| c.capable && !c.mac.is_empty() && c.mac != i.memoire.mac)
     }
 
     /// À chaque connexion : état frais dans Home Assistant, IP suivie,
@@ -379,6 +404,11 @@ async fn ecouter(
     ws.commande(json!({"type": "subscribe_events", "event_type": EVENEMENT})).await?;
     *essais = 0;
     n.lien(Lien::Connecte, None).await;
+    if n.mac_a_refaire().await {
+        if let Err(e) = n.synchroniser(false).await {
+            eprintln!("Correction de l'adresse MAC : {e}");
+        }
+    }
     match n.a_la_connexion(*reprise).await {
         Ok(()) => *reprise = false,
         Err(e) => eprintln!("Vérification de Home Assistant : {e}"),
@@ -669,6 +699,7 @@ impl Interface {
             i.acces = None;
             i.memoire.elements.clear();
             i.memoire.ip.clear();
+            i.memoire.mac.clear();
             i.memoire.maison.clear();
             i.memoire.test = None;
             i.manquants.clear();

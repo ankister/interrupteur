@@ -1,6 +1,6 @@
 [package]
 name = "interrupteur"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Allumer et éteindre ce PC depuis Home Assistant"
 license = "MIT"
