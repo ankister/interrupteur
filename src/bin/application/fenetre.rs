@@ -76,6 +76,7 @@ pub struct Fenetre {
     pieces: RefCell<Vec<String>>,
     groupe_elements: adw::PreferencesGroup,
     elements: gtk::ListBox,
+    elements_affiches: RefCell<String>,
 
     // Connexion
     trouves: gtk::ListBox,
@@ -588,7 +589,7 @@ impl Fenetre {
             groupe_coupure, c_eteindre, c_veille, delai, attendre, sans_session, b_redemarrer,
             b_verrouiller,
             maison, maison_etat, acces, nom, piece, pieces: RefCell::default(),
-            groupe_elements, elements,
+            groupe_elements, elements, elements_affiches: RefCell::default(),
             trouves, liste_trouves: RefCell::default(), cherche, adresse, jeton, connecter,
             retour, attente,
             etat: RefCell::new(None),
@@ -655,7 +656,9 @@ impl Fenetre {
                 self.histo.append(&l);
             }
         }
-        if change(|e| format!("{:?}{}", e.ha.elements, e.reglages.nom)) {
+        // Comparé à ce qui est affiché : `regler` a déjà mis le nouveau nom dans `etat`.
+        let contenu = format!("{:?}{}", e.ha.elements, e.reglages.nom);
+        if self.elements_affiches.replace(contenu.clone()) != contenu {
             self.elements.remove_all();
             for el in &e.ha.elements {
                 let l = info(

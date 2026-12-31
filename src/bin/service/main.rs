@@ -199,6 +199,7 @@ impl Noyau {
         let voulus = elements_voulus(&r, carte.capable);
         let mut a = Atelier::ouvrir(&acces).await.map_err(|e| e.to_string())?;
         let m = Machine { id: &pc, mac: &carte.mac, ip: &ip };
+        let gardes = a.personnalisations(&elements).await.unwrap_or_default();
         let r1 = async {
             if tout_refaire {
                 for e in elements.drain(..) {
@@ -217,7 +218,9 @@ impl Noyau {
                     elements.remove(i);
                 }
             }
-            a.synchroniser(&mut elements, &voulus, &r, &m).await
+            a.synchroniser(&mut elements, &voulus, &r, &m).await?;
+            a.remettre(&elements, &gardes).await;
+            Ok::<(), Erreur>(())
         }
         .await;
         {

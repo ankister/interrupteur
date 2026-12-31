@@ -506,6 +506,39 @@ impl Atelier {
         }
     }
 
+    /// Étiquettes et alias ajoutés dans Home Assistant (pour Alexa, par exemple),
+    /// à remettre quand un élément est refait.
+    pub async fn personnalisations(&mut self, elements: &[Element]) -> Res<Vec<(Role, Value, Value)>> {
+        let mut v = Vec::new();
+        for e in elements.iter().filter(|e| e.a_nous && !e.entity_id.is_empty()) {
+            let r = self
+                .ws
+                .commande(json!({"type": "config/entity_registry/get", "entity_id": e.entity_id}))
+                .await;
+            // Supprimé à la main dans Home Assistant : rien à garder.
+            if let Ok(r) = r {
+                v.push((e.role, r["labels"].clone(), r["aliases"].clone()));
+            }
+        }
+        Ok(v)
+    }
+
+    pub async fn remettre(&mut self, elements: &[Element], gardes: &[(Role, Value, Value)]) {
+        for (role, etiquettes, alias) in gardes {
+            let Some(e) = elements.iter().find(|e| e.role == *role) else { continue };
+            for (cle, valeur) in [("labels", etiquettes), ("aliases", alias)] {
+                if !valeur.is_array() {
+                    continue;
+                }
+                let mut c = json!({"type": "config/entity_registry/update", "entity_id": e.entity_id});
+                c[cle] = valeur.clone();
+                if let Err(e) = self.ws.commande(c).await {
+                    eprintln!("Étiquettes ou alias non remis : {e}");
+                }
+            }
+        }
+    }
+
     /// Entité principale d'une entrée ; elle apparaît juste après la création.
     async fn entite_de(&mut self, entry_id: &str, role: Role) -> Res<String> {
         let domaine = match role {
