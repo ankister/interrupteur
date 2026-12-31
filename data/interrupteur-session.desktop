@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Interrupteur
+Comment=Warns before a shutdown requested by Home Assistant
+Comment[fr]=Prévient avant un arrêt demandé par Home Assistant
+Exec=/usr/libexec/interrupteur-session
+Icon=io.github.ankister.Interrupteur
+NoDisplay=true
+Terminal=false

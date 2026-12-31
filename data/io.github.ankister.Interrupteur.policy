@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Interrupteur</vendor>
+  <vendor_url>https://github.com/ankister/interrupteur</vendor_url>
+  <icon_name>io.github.ankister.Interrupteur</icon_name>
+  <action id="io.github.ankister.Interrupteur.regler">
+    <description>Change Interrupteur settings</description>
+    <description xml:lang="fr">Régler Interrupteur</description>
+    <message>Authentication is required to change Interrupteur settings</message>
+    <message xml:lang="fr">Il faut s'authentifier pour régler Interrupteur</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+  <action id="io.github.ankister.Interrupteur.relier">
+    <description>Choose which Home Assistant controls this computer</description>
+    <description xml:lang="fr">Choisir le Home Assistant qui commande ce PC</description>
+    <message>Authentication is required to choose which Home Assistant controls this computer</message>
+    <message xml:lang="fr">Il faut s'authentifier pour choisir le Home Assistant qui commande ce PC</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

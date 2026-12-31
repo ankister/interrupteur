@@ -1,0 +1,32 @@
+[Unit]
+Description=Interrupteur, commande de ce PC par Home Assistant
+Documentation=https://github.com/ankister/interrupteur
+After=dbus.socket NetworkManager.service
+
+[Service]
+Type=dbus
+BusName=io.github.ankister.Interrupteur.Service
+ExecStart=/usr/libexec/interrupteur-service
+Restart=always
+RestartSec=5
+StateDirectory=interrupteur
+StateDirectoryMode=0700
+# Le service n'a besoin que du réseau, de la carte réseau et de systemd.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

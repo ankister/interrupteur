@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.ankister.Interrupteur</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Interrupteur</name>
+  <summary>Turn this computer on and off from Home Assistant</summary>
+  <summary xml:lang="fr">Allumer et éteindre ce PC depuis Home Assistant</summary>
+  <developer id="io.github.ankister"><name>ankister</name></developer>
+  <description>
+    <p>Creates a switch in Home Assistant that wakes this computer over the network and shuts it down, with a delay to cancel.</p>
+    <p xml:lang="fr">Crée dans Home Assistant un interrupteur qui allume ce PC par le réseau et l'éteint, avec un délai pour annuler.</p>
+  </description>
+  <launchable type="desktop-id">io.github.ankister.Interrupteur.desktop</launchable>
+  <url type="homepage">https://github.com/ankister/interrupteur</url>
+  <url type="bugtracker">https://github.com/ankister/interrupteur/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/ankister/interrupteur/main/captures/etat.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="1.0.0" date="2026-12-31"/></releases>
+</component>

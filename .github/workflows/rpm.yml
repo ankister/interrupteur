@@ -1,0 +1,82 @@
+name: RPM
+
+# Chaque envoi sur main compile et essaie le RPM. Quand le numéro de version de
+# Cargo.toml est nouveau, une version est publiée avec les RPM.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    name: Fedora ${{ matrix.fedora }}
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: [44, 45]
+    steps:
+      - name: Outils
+        run: dnf install -y git rpm-build 'dnf-command(builddep)' systemd dbus-tools
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Dépendances
+        run: dnf builddep -y interrupteur.spec
+      - name: Compilation
+        env:
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          mkdir -p ~/rpmbuild/SOURCES
+          git archive --prefix="interrupteur-$V/" -o ~/rpmbuild/SOURCES/interrupteur-$V.tar.gz HEAD
+          rpmbuild -bb --define "version_app $V" interrupteur.spec
+          mkdir rpm && cp ~/rpmbuild/RPMS/*/*.rpm rpm/
+          ls -l rpm
+      - name: Essai d'installation
+        run: |
+          dnf install -y ./rpm/*.rpm
+          rpm -qi interrupteur
+          systemd-analyze verify /usr/lib/systemd/system/interrupteur.service
+          systemctl is-enabled interrupteur.service
+          ldd /usr/bin/interrupteur /usr/libexec/interrupteur-service | (! grep 'not found')
+          # Le service démarre et répond sur un bus système.
+          mkdir -p /run/dbus && dbus-daemon --system --fork
+          STATE_DIRECTORY=/tmp/etat /usr/libexec/interrupteur-service & sleep 4
+          dbus-send --system --print-reply --dest=io.github.ankister.Interrupteur.Service \
+            /io/github/ankister/Interrupteur io.github.ankister.Interrupteur.Service1.Etat
+          kill %1
+          dnf remove -y interrupteur
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm-fedora-${{ matrix.fedora }}
+          path: rpm/*.rpm
+
+  publier:
+    needs: rpm
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: rpm
+          merge-multiple: true
+      - name: Publie si la version est nouvelle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if gh release view "$V" >/dev/null 2>&1; then
+            echo "$V est déjà publiée."
+          else
+            gh release create "$V" rpm/*.rpm --target "$GITHUB_SHA" --title "Interrupteur ${V#v}" --generate-notes
+          fi

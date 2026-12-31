@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=io.github.ankister.Interrupteur.Service
+Exec=/bin/false
+User=root
+SystemdService=interrupteur.service

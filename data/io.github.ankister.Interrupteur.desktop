@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Interrupteur
+GenericName=Remote power switch
+GenericName[fr]=Marche-arrêt à distance
+Comment=Turn this computer on and off from Home Assistant
+Comment[fr]=Allumer et éteindre ce PC depuis Home Assistant
+Exec=interrupteur
+Icon=io.github.ankister.Interrupteur
+Terminal=false
+Categories=GTK;Utility;
+Keywords=wake;lan;wol;home;assistant;shutdown;allumer;éteindre;domotique;
+StartupNotify=true
+X-GNOME-UsesNotifications=true
