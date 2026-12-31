@@ -7,7 +7,7 @@
 ## Ce que ça fait
 
 - **Allume** le PC par le réseau (Wake-on-LAN) et l'**éteint**, avec un seul interrupteur dans Home Assistant.
-- **Prévient avant l'arrêt** : 30 secondes pour annuler, réglables.
+- **Prévient avant l'arrêt** : 30 secondes pour annuler, réglables, depuis le PC ou depuis Home Assistant.
 - **Marche sans session ouverte**, même si le PC est resté sur l'écran de connexion.
 - **Attend la fin d'une mise à jour** `dnf` avant de couper.
 - **Se vérifie tout seul** : le test complet éteint le PC, puis Home Assistant le rallume.
@@ -42,6 +42,12 @@ Dans Home Assistant, ajoute « PC fixe » à ton tableau de bord :
 
 <p align="center"><img src="captures/home-assistant.png" width="560" alt="L'interrupteur et ses boutons dans Home Assistant"></p>
 
+### Annuler un arrêt
+
+Pendant le compte à rebours, l'interrupteur s'affiche coupé dans Home Assistant. Pour garder le PC allumé, **remets l'interrupteur**, ou appuie sur le bouton **annuler l'arrêt**. Seul ce bouton annule un redémarrage, car l'interrupteur reste alors allumé.
+
+Si une automatisation réagit à l'interrupteur coupé, elle se déclenche donc dès le début du compte à rebours. Pour attendre que le PC ne réponde plus, utilise l'élément « présence ».
+
 ## Pour que l'allumage marche
 
 L'application active le Wake-on-LAN dans Fedora et le garde actif. Deux réglages du **BIOS** restent à faire à la main :
@@ -75,7 +81,7 @@ L'application regarde chaque jour si une nouvelle version est publiée ici, puis
 
 ## Bon à savoir
 
-- L'état affiché dans Home Assistant peut avoir jusqu'à une trentaine de secondes de retard à l'extinction.
+- L'élément « présence » peut avoir jusqu'à une trentaine de secondes de retard à l'extinction.
 - L'accès à Home Assistant est un jeton **administrateur**. Il est rangé dans `/var/lib/interrupteur`, lisible par root seulement, et se révoque depuis ton profil Home Assistant.
 - Tout administrateur de Home Assistant peut éteindre le PC.
 - Aucun port n'est ouvert sur le PC : c'est lui qui se connecte à Home Assistant.

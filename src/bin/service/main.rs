@@ -31,6 +31,8 @@ struct Memoire {
     ip: String,
     /// Adresse MAC du bouton de réveil créé dans Home Assistant.
     mac: String,
+    /// Version de l'interrupteur créé dans Home Assistant (voir `ha::PROGRAMME`).
+    programme: u32,
     demarrage: String,
     historique: Vec<Evenement>,
     test: Option<Test>,
@@ -46,6 +48,11 @@ struct Interne {
     manquants: Vec<Role>,
     erreur: Option<String>,
     arret: Option<Arret>,
+    /// Qui vient d'annuler : « sur le PC » ou « par Home Assistant ».
+    annule_par: &'static str,
+    /// Arrêt montré par Home Assistant. Il le reste après la fin du compte à
+    /// rebours, le temps que le PC ne réponde plus.
+    affiche: Option<Action>,
 }
 
 struct Noyau {
@@ -56,6 +63,7 @@ struct Noyau {
     relancer: Notify,
     annuler: Notify,
     maintenant: Notify,
+    publier: Notify,
     bus: zbus::Connection,
 }
 
@@ -114,6 +122,38 @@ impl Noyau {
             .emit_signal(None::<&str>, CHEMIN, "io.github.ankister.Interrupteur.Service1", "Arret", &(texte,))
             .await;
         self.signaler().await;
+    }
+
+    async fn afficher_arret(&self, action: Option<Action>) {
+        self.etat.lock().await.affiche = action;
+        self.publier.notify_one();
+    }
+
+    /// Annonce un arrêt, sauf si un autre est déjà en cours.
+    async fn engager(&self, action: Action, origine: &str, delai: u32) -> bool {
+        {
+            let mut i = self.etat.lock().await;
+            if i.arret.is_some() {
+                return false;
+            }
+            // Oublie un clic resté d'un compte à rebours précédent.
+            for n in [&self.annuler, &self.maintenant] {
+                tokio::select! { biased; _ = n.notified() => {}, _ = std::future::ready(()) => {} }
+            }
+            i.arret = Some(Arret { action, origine: origine.into(), restant: delai, attend_maj: false });
+        }
+        self.afficher_arret(Some(action)).await;
+        self.signaler_arret().await;
+        true
+    }
+
+    /// Interrompt le compte à rebours, s'il y en a un.
+    async fn annuler_arret(&self, par: &'static str) {
+        let mut i = self.etat.lock().await;
+        if i.arret.is_some() {
+            i.annule_par = par;
+            self.annuler.notify_one();
+        }
     }
 
     async fn noter(&self, texte: String) {
@@ -176,7 +216,7 @@ impl Noyau {
     async fn synchroniser(&self, tout_refaire: bool) -> Result<(), String> {
         let _seul = self.chantier.lock().await;
         self.relire_cartes().await;
-        let (acces, r, carte, mut elements, pc, ancienne_ip, ancienne_mac) = {
+        let (acces, r, carte, mut elements, pc, ancienne_ip, ancienne_mac, programme) = {
             let i = self.etat.lock().await;
             (
                 i.acces.clone(),
@@ -186,6 +226,7 @@ impl Noyau {
                 i.memoire.pc.clone(),
                 i.memoire.ip.clone(),
                 i.memoire.mac.clone(),
+                i.memoire.programme,
             )
         };
         let Some(acces) = acces else { return Ok(()) };
@@ -220,6 +261,9 @@ impl Noyau {
             }
             a.synchroniser(&mut elements, &voulus, &r, &m).await?;
             a.remettre(&elements, &gardes).await;
+            if programme != ha::PROGRAMME {
+                a.reprogrammer(&elements, &pc).await?;
+            }
             Ok::<(), Erreur>(())
         }
         .await;
@@ -234,6 +278,7 @@ impl Noyau {
             if r1.is_ok() {
                 i.memoire.ip = ip;
                 i.memoire.mac = carte.mac.clone();
+                i.memoire.programme = ha::PROGRAMME;
             }
             i.erreur = r1.as_ref().err().map(|e| e.to_string());
             self.sauver_memoire(&i);
@@ -250,6 +295,13 @@ impl Noyau {
         i.memoire.elements.iter().any(|e| e.role == Role::Reveil)
             && carte_choisie(&i.reglages, &i.cartes)
                 .is_some_and(|c| c.capable && !c.mac.is_empty() && c.mac != i.memoire.mac)
+    }
+
+    /// Les éléments viennent-ils d'une version qui ne savait pas annuler
+    /// l'arrêt depuis Home Assistant ?
+    async fn programme_a_refaire(&self) -> bool {
+        let i = self.etat.lock().await;
+        !i.memoire.elements.is_empty() && i.memoire.programme != ha::PROGRAMME
     }
 
     /// À chaque connexion : état frais dans Home Assistant, IP suivie,
@@ -355,6 +407,26 @@ fn conclure_test(test: &mut Option<Test>, par_ha: bool, allume: i64, reveil: Opt
     };
 }
 
+/// Montre l'arrêt en cours dans Home Assistant, un envoi à la fois.
+async fn publier_arrets(n: Partage) {
+    loop {
+        n.publier.notified().await;
+        for _ in 0..3 {
+            let (acces, pc, nom, affiche) = {
+                let i = n.etat.lock().await;
+                (i.acces.clone(), i.memoire.pc.clone(), i.reglages.nom.clone(), i.affiche)
+            };
+            let Some(acces) = acces else { break };
+            match ha::publier_arret(&acces, &pc, &nom, affiche).await {
+                Ok(()) => break,
+                // Une reconnexion publiera de toute façon l'état du moment.
+                Err(e) => eprintln!("{e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+}
+
 /// Garde la connexion ouverte et la rétablit toute seule.
 async fn suivre(n: Partage, mut reprises: tokio::sync::mpsc::Receiver<()>) {
     let mut essais = 0u32;
@@ -407,9 +479,12 @@ async fn ecouter(
     ws.commande(json!({"type": "subscribe_events", "event_type": EVENEMENT})).await?;
     *essais = 0;
     n.lien(Lien::Connecte, None).await;
-    if n.mac_a_refaire().await {
+    // Efface l'arrêt affiché avant un redémarrage ou une veille.
+    let en_cours = n.etat.lock().await.arret.as_ref().map(|a| a.action);
+    n.afficher_arret(en_cours).await;
+    if n.mac_a_refaire().await || n.programme_a_refaire().await {
         if let Err(e) = n.synchroniser(false).await {
-            eprintln!("Correction de l'adresse MAC : {e}");
+            eprintln!("Mise à jour des éléments : {e}");
         }
     }
     match n.a_la_connexion(*reprise).await {
@@ -424,7 +499,8 @@ async fn ecouter(
                 let d = e?["event"]["data"].clone();
                 if d["pc"] == pc.as_str() {
                     let action = d["action"].as_str().unwrap_or_default().to_string();
-                    tokio::spawn(commander(n.clone(), action));
+                    // Dans l'ordre : une annulation ne doit pas doubler l'arrêt.
+                    commander(n.clone(), action).await;
                 }
             }
             Err(_) => {
@@ -441,6 +517,18 @@ async fn ecouter(
 // ------------------------------------------------------------------ Commandes
 
 async fn commander(n: Partage, commande: String) {
+    match commande.as_str() {
+        "annuler" => return n.annuler_arret("par Home Assistant").await,
+        // L'interrupteur remis : le PC reste allumé, mais un redémarrage continue.
+        "rallumer" => {
+            let action = n.etat.lock().await.arret.as_ref().map(|a| a.action);
+            if action.is_some_and(|a| a != Action::Redemarrer) {
+                n.annuler_arret("par Home Assistant").await;
+            }
+            return;
+        }
+        _ => {}
+    }
     let r = {
         n.etat.lock().await.reglages.clone()
     };
@@ -466,23 +554,14 @@ async fn commander(n: Partage, commande: String) {
         n.signaler().await;
         return;
     }
-    arreter(n, action, "Home Assistant", r.delai).await;
+    let origine = "Home Assistant";
+    if n.engager(action, origine, r.delai).await {
+        tokio::spawn(arreter(n, action, origine, r.delai));
+    }
 }
 
-/// Compte à rebours, puis arrêt. Rend la main à la fin ou à l'annulation.
+/// Compte à rebours déjà annoncé par `engager`, puis arrêt. Rend la main à la fin ou à l'annulation.
 async fn arreter(n: Partage, action: Action, origine: &str, delai: u32) {
-    {
-        let mut i = n.etat.lock().await;
-        if i.arret.is_some() {
-            return;
-        }
-        i.arret = Some(Arret { action, origine: origine.into(), restant: delai, attend_maj: false });
-    }
-    // Oublie un clic resté d'un compte à rebours précédent.
-    tokio::select! { biased; _ = n.annuler.notified() => {}, _ = std::future::ready(()) => {} }
-    tokio::select! { biased; _ = n.maintenant.notified() => {}, _ = std::future::ready(()) => {} }
-    n.signaler_arret().await;
-
     let mut annule = false;
     for restant in (0..delai).rev() {
         tokio::select! {
@@ -509,7 +588,9 @@ async fn arreter(n: Partage, action: Action, origine: &str, delai: u32) {
     }
     let test = origine != "Home Assistant";
     if annule {
-        n.noter(if test { "Test complet annulé".into() } else { "Arrêt annulé sur le PC".to_string() }).await;
+        n.afficher_arret(None).await;
+        let par = n.etat.lock().await.annule_par;
+        n.noter(if test { "Test complet annulé".into() } else { format!("Arrêt annulé {par}") }).await;
         if test {
             let mut i = n.etat.lock().await;
             if let Some(t) = i.memoire.test.as_mut() {
@@ -521,6 +602,16 @@ async fn arreter(n: Partage, action: Action, origine: &str, delai: u32) {
         n.noter(format!("{} par {origine}", action.fait())).await;
         if let Err(e) = machine::executer(action).await {
             n.noter(e).await;
+            n.afficher_arret(None).await;
+        } else {
+            // Toujours là bien après : l'arrêt n'a pas eu lieu.
+            let n = n.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(90)).await;
+                if n.etat.lock().await.arret.is_none() {
+                    n.afficher_arret(None).await;
+                }
+            });
         }
     }
     n.etat.lock().await.arret = None;
@@ -567,7 +658,10 @@ async fn tester(n: Partage) -> Result<(), String> {
     }
     let action = if veille { Action::Veille } else { Action::Eteindre };
     tokio::spawn(async move {
-        arreter(n, action, "le test complet", 10).await;
+        let origine = "le test complet";
+        if n.engager(action, origine, 10).await {
+            arreter(n, action, origine, 10).await;
+        }
         // Garde la connexion ouverte jusqu'à l'arrêt du PC.
         drop(ws);
     });
@@ -679,9 +773,9 @@ impl Interface {
     async fn delier(&self, #[zbus(header)] h: Header<'_>) -> zbus::fdo::Result<()> {
         autoriser(&self.0, &h, DROIT_RELIER).await?;
         let _seul = self.0.chantier.lock().await;
-        let (acces, elements) = {
+        let (acces, elements, pc) = {
             let i = self.0.etat.lock().await;
-            (i.acces.clone(), i.memoire.elements.clone())
+            (i.acces.clone(), i.memoire.elements.clone(), i.memoire.pc.clone())
         };
         if let Some(acces) = acces {
             match Atelier::ouvrir(&acces).await {
@@ -690,6 +784,7 @@ impl Interface {
                     for e in elements.iter().rev() {
                         a.supprimer(e).await.map_err(|e| echec(e.to_string()))?;
                     }
+                    let _ = ha::oublier_arret(&acces, &pc).await;
                     let _ = ha::revoquer(&mut a.ws, &acces.nom_jeton).await;
                 }
                 // Jeton déjà révoqué : il ne reste qu'à oublier l'accès ici.
@@ -732,7 +827,7 @@ impl Interface {
 
     async fn annuler(&self, #[zbus(header)] h: Header<'_>) -> zbus::fdo::Result<()> {
         autoriser(&self.0, &h, DROIT_REGLER).await?;
-        self.0.annuler.notify_one();
+        self.0.annuler_arret("sur le PC").await;
         Ok(())
     }
 
@@ -794,6 +889,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         relancer: Notify::new(),
         annuler: Notify::new(),
         maintenant: Notify::new(),
+        publier: Notify::new(),
         bus: bus.clone(),
     });
     n.sauver_memoire(&*n.etat.lock().await);
@@ -815,6 +911,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     premier.notified().await;
+    tokio::spawn(publier_arrets(n.clone()));
     tokio::spawn(suivre(n.clone(), reprises));
 
     let mut fin = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::modele::{Acces, Element, Reglages, Role};
+use crate::modele::{Acces, Action, Element, Reglages, Role};
 
 /// Événement que les boutons créés dans Home Assistant envoient au PC.
 pub const EVENEMENT: &str = "interrupteur_commande";
@@ -369,7 +369,72 @@ pub async fn revoquer(ws: &mut Ws, nom_jeton: &str) -> Res<()> {
     Ok(())
 }
 
+// ----------------------------------------------------------- Arrêt en cours
+
+/// État que le PC publie pendant un compte à rebours : l'interrupteur s'affiche
+/// alors coupé, et le remettre annule l'arrêt. Il n'est pas enregistré par
+/// Home Assistant, donc un redémarrage de celui-ci l'efface sans conséquence.
+pub fn entite_arret(pc: &str) -> String {
+    format!("binary_sensor.interrupteur_{pc}_arret")
+}
+
+/// Dit à Home Assistant quel arrêt est en cours, ou qu'il n'y en a pas.
+pub async fn publier_arret(acces: &Acces, pc: &str, nom: &str, action: Option<Action>) -> Res<()> {
+    let r = http()?
+        .post(format!("{}/api/states/{}", acces.url, entite_arret(pc)))
+        .bearer_auth(&acces.jeton)
+        .json(&json!({
+            "state": if action.is_some() { "on" } else { "off" },
+            "attributes": {
+                "friendly_name": format!("{nom}, arrêt en cours"),
+                "icon": "mdi:timer-sand",
+                "action": action,
+            },
+        }))
+        .send()
+        .await?;
+    if r.status().is_success() {
+        Ok(())
+    } else {
+        err(format!("Arrêt en cours non affiché ({})", r.status()))
+    }
+}
+
+pub async fn oublier_arret(acces: &Acces, pc: &str) -> Res<()> {
+    http()?
+        .delete(format!("{}/api/states/{}", acces.url, entite_arret(pc)))
+        .bearer_auth(&acces.jeton)
+        .send()
+        .await?;
+    Ok(())
+}
+
 // ------------------------------------------------------- Création des éléments
+
+/// À augmenter quand `programme_interrupteur` change : l'interrupteur déjà créé
+/// est alors mis à jour, sans changer d'identifiant.
+pub const PROGRAMME: u32 = 1;
+
+fn envoi(pc: &str, commande: &str) -> Value {
+    json!({"event": EVENEMENT, "event_data": {"pc": pc, "action": commande}})
+}
+
+/// Ce que fait l'interrupteur, et quand il s'affiche allumé.
+fn programme_interrupteur(pc: &str, reveil: &str, presence: &str) -> Value {
+    let arret = entite_arret(pc);
+    json!({
+        // Un redémarrage ne coupe pas l'interrupteur : le PC revient tout seul.
+        "value_template": format!(
+            "{{{{ is_state('{presence}', 'on') and not (is_state('{arret}', 'on') \
+             and state_attr('{arret}', 'action') in ['eteindre', 'veille']) }}}}"
+        ),
+        "turn_on": [
+            envoi(pc, "rallumer"),
+            {"action": "button.press", "target": {"entity_id": reveil}},
+        ],
+        "turn_off": [envoi(pc, "couper")],
+    })
+}
 
 /// Accès administrateur le temps d'une opération.
 pub struct Atelier {
@@ -453,9 +518,6 @@ impl Atelier {
         let entite = |role: Role| {
             faits.iter().find(|e| e.role == role).map(|e| e.entity_id.clone()).unwrap_or_default()
         };
-        let envoi = |commande: &str| {
-            json!([{"event": EVENEMENT, "event_data": {"pc": m.id, "action": commande}}])
-        };
         let v = match role {
             Role::Reveil => {
                 self.assistant("flow", "wake_on_lan", &[json!({"mac": m.mac})]).await?
@@ -463,22 +525,16 @@ impl Atelier {
             Role::Presence => self.assistant("flow", "ping", &[json!({"host": m.ip})]).await?,
             Role::Interrupteur => {
                 let (reveil, presence) = (entite(Role::Reveil), entite(Role::Presence));
-                self.assistant("flow", "template", &[
-                    json!({"next_step_id": "switch"}),
-                    json!({
-                        "name": nom,
-                        "value_template": format!("{{{{ is_state('{presence}', 'on') }}}}"),
-                        "turn_on": [{"action": "button.press", "target": {"entity_id": reveil}}],
-                        "turn_off": envoi("couper"),
-                    }),
-                ])
-                .await?
+                let mut programme = programme_interrupteur(m.id, &reveil, &presence);
+                programme["name"] = nom.as_str().into();
+                self.assistant("flow", "template", &[json!({"next_step_id": "switch"}), programme])
+                    .await?
             }
             _ => {
                 let commande = role.commande().unwrap_or_default();
                 self.assistant("flow", "template", &[
                     json!({"next_step_id": "button"}),
-                    json!({"name": nom, "press": envoi(commande)}),
+                    json!({"name": nom, "press": [envoi(m.id, commande)]}),
                 ])
                 .await?
             }
@@ -699,6 +755,20 @@ impl Atelier {
         } else {
             err(format!("Home Assistant n'a pas pu supprimer « {} ».", e.entity_id))
         }
+    }
+
+    /// Met à jour un interrupteur créé par une version précédente, sans le refaire :
+    /// son identifiant et ses réglages dans Home Assistant restent les mêmes.
+    pub async fn reprogrammer(&mut self, elements: &[Element], pc: &str) -> Res<()> {
+        let trouve = |role: Role| elements.iter().find(|e| e.role == role);
+        let (Some(i), Some(r), Some(p)) =
+            (trouve(Role::Interrupteur), trouve(Role::Reveil), trouve(Role::Presence))
+        else {
+            return Ok(());
+        };
+        let programme = programme_interrupteur(pc, &r.entity_id, &p.entity_id);
+        let v = self.assistant("options/flow", &i.entry_id, &[programme]).await?;
+        if v["type"] == "create_entry" { Ok(()) } else { err("Interrupteur non mis à jour.") }
     }
 
     /// Suit l'adresse IP du PC quand la box la change.

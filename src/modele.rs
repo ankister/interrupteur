@@ -130,6 +130,7 @@ pub enum Role {
     Redemarrer,
     Veille,
     Verrouiller,
+    Annuler,
 }
 
 impl Role {
@@ -142,6 +143,7 @@ impl Role {
             Role::Redemarrer => "redémarrer",
             Role::Veille => "mettre en veille",
             Role::Verrouiller => "verrouiller",
+            Role::Annuler => "annuler l'arrêt",
         }
     }
     pub fn nom(self, base: &str) -> String {
@@ -159,6 +161,7 @@ impl Role {
             Role::Redemarrer => "Bouton qui redémarre le PC",
             Role::Veille => "Bouton qui met le PC en veille",
             Role::Verrouiller => "Bouton qui verrouille la session",
+            Role::Annuler => "Bouton qui interrompt le compte à rebours avant l'arrêt",
         }
     }
     /// Commande envoyée au PC par ce bouton.
@@ -169,6 +172,7 @@ impl Role {
             Role::Redemarrer => Some("redemarrer"),
             Role::Veille => Some("veille"),
             Role::Verrouiller => Some("verrouiller"),
+            Role::Annuler => Some("annuler"),
             Role::Reveil | Role::Presence => None,
         }
     }
@@ -195,6 +199,7 @@ pub fn elements_voulus(r: &Reglages, capable: bool) -> Vec<Role> {
     if r.bouton_verrouiller {
         v.push(Role::Verrouiller);
     }
+    v.push(Role::Annuler);
     v
 }
 
@@ -353,6 +358,7 @@ mod tests {
         let sans = elements_voulus(&r, false);
         assert!(!sans.contains(&Role::Interrupteur) && !sans.contains(&Role::Reveil));
         assert!(sans.contains(&Role::Eteindre) && sans.contains(&Role::Redemarrer));
+        assert!(sans.contains(&Role::Annuler));
     }
 
     #[test]
