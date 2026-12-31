@@ -22,8 +22,8 @@ jobs:
         fedora: [44, 45]
     steps:
       - name: Outils
-        run: dnf install -y git rpm-build 'dnf-command(builddep)' systemd dbus-tools
-      - uses: actions/checkout@v4
+        run: dnf install -y git rpm-build 'dnf-command(builddep)' systemd dbus-daemon dbus-tools
+      - uses: actions/checkout@v5
       - name: Version
         id: v
         run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
@@ -65,7 +65,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           path: rpm
